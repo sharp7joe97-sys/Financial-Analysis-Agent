@@ -4,11 +4,13 @@ import logging
 import os
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from src.agents.crm_agent import run_crm_agent
+from src.agents.crm_tools import CRMStore
 from src.agents.graph import run_agent
 from src.agents.tools import use_financial_data
 
@@ -45,6 +47,18 @@ class Transaction(BaseModel):
 
 class AgentExecution(FinancialQuestion):
     transactions: list[Transaction] = Field(min_length=1, max_length=1000)
+
+
+class CRMExecution(BaseModel):
+    message: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="The CRM command or question to execute.",
+    )
+    crm_data: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional serialized CRM snapshot containing contacts, deals, and interactions.",
+    )
 
 
 def verify_service_token(authorization: str | None = Header(default=None)):
@@ -121,3 +135,25 @@ def execute_agent(request: AgentExecution):
         logger.exception("Financial agent execution failed")
         raise HTTPException(status_code=500, detail="Financial agent execution failed.")
     return {"profile_type": profile, "question": request.question, "response": response}
+
+
+@app.post("/crm/execute", dependencies=[Depends(verify_service_token)])
+def execute_crm_agent(request: CRMExecution):
+    try:
+        store = (
+            CRMStore.from_dict(request.crm_data)
+            if request.crm_data is not None
+            else CRMStore()
+        )
+        response = run_crm_agent(message=request.message, store=store)
+    except (TypeError, ValueError) as error:
+        logger.info("CRM agent could not execute: %s", error)
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception:
+        logger.exception("CRM agent execution failed")
+        raise HTTPException(status_code=500, detail="CRM agent execution failed.")
+    return {
+        "message": request.message,
+        "response": response,
+        "crm_data": store.to_dict(),
+    }
